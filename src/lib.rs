@@ -4,6 +4,10 @@
 //! Both are limited to fictional identities on the local machine.
 #![warn(clippy::all)]
 
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 mod admin;
 mod contract;
 mod http;

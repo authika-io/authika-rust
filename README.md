@@ -99,3 +99,8 @@ OpenSSL on PATH to generate disposable keys. `cargo run --example live` and
 
 Production issuers, TLS, durable transactions and human security review are
 outside this demo.
+
+## Plugin developers
+
+Use the separate [guest crate](plugin/README.md) to build WebAssembly event
+filters. It has its own manifest and lockfile, independent of the HTTP client.

@@ -1,0 +1,14 @@
+[package]
+name = "authika-plugin"
+version = "0.1.0-dev.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Typed guest adapter for Authika host API 1"
+
+[dependencies]
+plugin-contract = { git = "https://github.com/authika-io/authika.git", rev = "cd137664371af07df9660f94f689c9d4e2e89d08" }
+
+[[example]]
+name = "minimal"
+crate-type = ["cdylib"]

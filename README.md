@@ -9,7 +9,46 @@ for real identities yet.
 authika = { path = "../authika-rust" }
 ```
 
-## Sign-in
+## Sign in
+
+```rust,no_run
+# fn example(handle: &str, query: &str) -> Result<(), authika::Error> {
+use authika::Client;
+
+// Once per realm, from trusted configuration. Clones share the key cache.
+let client = Client::new("https://login.example.com/realms/demo", "web")?;
+let app = client.sign_in("https://app.example.com/callback").build()?;
+
+// Login route: remember the handle for this browser and redirect to the URL.
+let start = app.start()?;
+
+// Callback route: pass the handle and the raw query of the request.
+let session = app.finish(handle, query)?;
+println!("{} at {}", session.identity().subject(), session.identity().issuer());
+
+let access_token = session.refresh()?;
+session.sign_out()?;
+# Ok(())
+# }
+```
+
+- Keep the handle in an `HttpOnly`, `Secure`, `SameSite=Lax` cookie or in the server-side
+  session. It ties the callback to the browser that started it.
+- `finish` uses up the sign-in, even when it fails. Start again after any error.
+- A failed refresh ends the session, because the issuer may already have used up
+  the token. Simultaneous calls share one request.
+- Save the session on the server after every refresh and protect it like a
+  password. Only one process may refresh it at a time.
+- Sign-out ends local access at once. `Error::Unavailable` then means that the issuer
+  did not confirm it.
+- `store` takes a shared store with an atomic `take` when several processes run.
+  The default `MemoryStore` keeps up to 10000 pending sign-ins for ten minutes.
+- `client_secret` authenticates an application that has a secret. `scope` starts
+  with `openid`, the default.
+
+## Check tokens yourself
+
+Use this when other code handles the redirect and the code exchange.
 
 ```rust,no_run
 # fn example(nonce: &str, id_token: &str, access_token: &str) -> Result<(), authika::Error> {
@@ -134,10 +173,9 @@ Run `cargo test --all-features` and
 OpenSSL on PATH to generate disposable keys. `cargo run --example live` and
 `cargo run --example live_admin` read synthetic input from the Authika runner.
 
-`cases` runs the cases that all backend SDKs share.
+`cases` runs the cases that all backend SDKs share, and `flow` whole sign-ins.
 
-Code exchange, durable transactions and human security review remain
-prerequisites for broader use.
+A human security review remains a prerequisite for broader use.
 
 ## Plugin developers
 

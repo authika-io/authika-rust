@@ -323,12 +323,17 @@ impl Login {
         else {
             return Err(Error::Denied);
         };
+        // Absent is fine, but a present value must be a time that has come.
+        let started = claims
+            .get("nbf")
+            .is_none_or(|starts| starts.as_i64().is_some_and(|at| at <= now + CLOCK_SKEW));
         let lifetime = expires.checked_sub(issued);
         if text("iss") != Some(&shared.issuer)
             || audience != Some(&shared.audience)
             || text("nonce") != Some(&self.nonce)
             || issued > now + CLOCK_SKEW
             || expires <= now
+            || !started
             || !lifetime.is_some_and(|span| (1..=MAX_LIFETIME).contains(&span))
         {
             return Err(Error::Denied);

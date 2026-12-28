@@ -178,6 +178,8 @@ fn rejects_bad_tokens_before_sending_the_bearer() {
         json!({"sub": 1}),
         json!({"exp": now}),
         json!({"iat": now + 90}),
+        json!({"nbf": now + 90}),
+        json!({"nbf": "0"}),
         json!({"exp": now + 500}),
         json!({"exp": null}),
         json!({"exp": now as f64 + 60.5}),

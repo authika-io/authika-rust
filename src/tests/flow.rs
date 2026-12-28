@@ -15,20 +15,20 @@ const CALLBACK: &str = "https://app.example.test/callback";
 type Fields = BTreeMap<String, String>;
 
 #[derive(Default)]
-struct Issuer {
+pub(super) struct Issuer {
     grants: HashMap<String, Fields>,
     serial: usize,
-    status: u16,
+    pub(super) status: u16,
     delay: Duration,
     change: Value,
     missing: Option<&'static str>,
 }
 
-struct Flow {
+pub(super) struct Flow {
     issuer: Arc<Mutex<Issuer>>,
-    http: Fixture,
-    client: Client,
-    app: SignIn,
+    pub(super) http: Fixture,
+    pub(super) client: Client,
+    pub(super) app: SignIn,
 }
 
 fn fields(url: &str) -> Fields {
@@ -104,7 +104,7 @@ impl Issuer {
 }
 
 impl Flow {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let issuer = Arc::new(Mutex::new(Issuer::default()));
         let (state, key) = (issuer.clone(), signer("local"));
         let http = Fixture::new(move |request| state.lock().unwrap().answer(&key, request));
@@ -120,12 +120,12 @@ impl Flow {
         }
     }
 
-    fn set(&self, change: impl FnOnce(&mut Issuer)) {
+    pub(super) fn set(&self, change: impl FnOnce(&mut Issuer)) {
         change(&mut self.issuer.lock().unwrap());
     }
 
     /// Act as the browser and return the query of the callback.
-    fn approve(&self, start: &Start, change: &[(&str, &str)]) -> String {
+    pub(super) fn approve(&self, start: &Start, change: &[(&str, &str)]) -> String {
         let request = fields(&start.url);
         let mut issuer = self.issuer.lock().unwrap();
         issuer.serial += 1;

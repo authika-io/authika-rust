@@ -155,6 +155,40 @@ let identity = client.login(nonce)?.complete(id, access).await?;
 blocking pool. Dropping a future does not stop work that has started: a key lookup
 still serves others, and an admin write may have been applied.
 
+## axum
+
+The `axum` feature adds routes and an extractor for signed-in people.
+
+```rust,no_run
+# fn example(sign_in: authika::SignIn) -> Result<axum::Router, authika::Error> {
+use authika::axum::{Options, SignedIn, WebSignIn};
+use axum::{routing::get, Router};
+
+async fn home(SignedIn(session): SignedIn) -> String {
+    session.identity().subject().to_owned()
+}
+
+let auth = WebSignIn::new(sign_in, Options::default())?;
+let app = Router::new().route("/", get(home)).merge(auth.routes()).with_state(auth);
+# Ok(app)
+# }
+```
+
+- The routes are `/login`, the path of the redirect URI and `/logout`, which accepts only POST.
+  An application with its own state implements `FromRef` for `WebSignIn`.
+- `SignedIn` sends browsers without a session to `/login` and answers everyone
+  else with 401. A refused sign-in is 403, an unavailable issuer 503.
+- The browser gets a new random ID for every session. The cookies are `HttpOnly` and
+  `SameSite=Lax`, and with an HTTPS redirect URI also `Secure` and bound to the host.
+- Sessions with their tokens stay on the server for one hour at most (`lifetime`).
+  A sign-out elsewhere takes effect here only after that. `user_info` checks at once.
+- Do not refresh the session of the extractor, because other requests can use the same one.
+- Several processes need a shared `SessionStore` and a shared `TransactionStore`.
+- Sites below the same domain can still send a sign-out for a visitor, because
+  `SameSite` does not separate them.
+
+A complete server is in `examples/web.rs`.
+
 ## Admin client
 
 The client manages users and clients of one realm in the
@@ -196,7 +230,7 @@ and regenerate it instead of editing that file.
 - `jsonwebtoken` 12 with AWS-LC verifies signatures, as in the Authika issuer.
 - `ureq` 3 with rustls and AWS-LC sends requests.
 - `base64` decodes token headers and key sizes.
-- `tokio` is used only with the `async` feature.
+- `tokio` is used only with the `async` feature and `axum` only with its own.
 - `serde` and `serde_json` read the answers.
 
 ## Tests and limits

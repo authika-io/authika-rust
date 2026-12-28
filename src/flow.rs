@@ -90,7 +90,7 @@ impl TransactionStore for MemoryStore {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -157,7 +157,7 @@ impl SignInBuilder {
 }
 
 /// HTTPS, or HTTP to a literal loopback address. No credentials or fragment.
-fn is_redirect(value: &str) -> bool {
+pub(crate) fn is_redirect(value: &str) -> bool {
     let Some((scheme, rest)) = value.split_once("://") else {
         return false;
     };
@@ -175,7 +175,7 @@ fn is_redirect(value: &str) -> bool {
         && (secure || loopback)
 }
 
-fn random() -> Result<String, Error> {
+pub(crate) fn random() -> Result<String, Error> {
     let mut bytes = [0; 32];
     aws_lc_rs::rand::fill(&mut bytes).map_err(|_| Error::Unavailable)?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
@@ -250,6 +250,11 @@ struct Tokens {
 }
 
 impl SignIn {
+    /// The configured address of the callback.
+    pub fn redirect_uri(&self) -> &str {
+        &self.0.redirect_uri
+    }
+
     /// Create a sign-in for one browser.
     pub fn start(&self) -> Result<Start, Error> {
         let url = self.0.sender.endpoint(|found| found.authorization)?;

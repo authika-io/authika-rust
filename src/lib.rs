@@ -1,16 +1,19 @@
 //! Backend SDK for Authika.
 //!
 //! [`Client`] verifies sign-ins of one realm. [`Admin`] manages the records of one realm
-//! in the local administration example. The `async` feature adds both for Tokio.
+//! in the local administration example. The `async` feature adds both for Tokio,
+//! and the `axum` feature adds sign-in routes.
 #![warn(clippy::all)]
 
-#[cfg(all(doctest, feature = "async"))]
+#[cfg(all(doctest, feature = "axum"))]
 #[doc = include_str!("../README.md")]
 struct Readme;
 
 mod admin;
 #[cfg(feature = "async")]
 pub mod asynchronous;
+#[cfg(feature = "axum")]
+pub mod axum;
 mod contract;
 mod flow;
 mod http;

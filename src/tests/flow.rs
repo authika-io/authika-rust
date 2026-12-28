@@ -1,6 +1,9 @@
 //! Whole sign-ins against an issuer with one-use codes and rotating refresh tokens.
 use super::*;
-use crate::{MemoryStore, Pending, SavedSession, Session, SignIn, Start, TransactionStore};
+use crate::{
+    expiring::Expiring, MemoryStore, Pending, SavedSession, Session, SignIn, Start,
+    TransactionStore,
+};
 use aws_lc_rs::digest::{digest, SHA256};
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -415,4 +418,24 @@ async fn tokio_shares_the_flow() {
     assert!(session.sign_out_url(None).await.is_ok());
     session.sign_out().await.unwrap();
     assert_eq!(session.access_token(), None);
+}
+
+#[test]
+fn removed_entries_do_not_evict_live_ones() {
+    let mut entries = Expiring::default();
+    let minute = Duration::from_secs(60);
+    entries.put("kept", 1, minute, 2);
+    for _ in 0..10 {
+        entries.put("short", 2, minute, 2);
+        assert_eq!(entries.take("short"), Some(2));
+    }
+    assert_eq!(entries.get("kept"), Some(&1));
+    entries.put("second", 2, minute, 2);
+    entries.put("third", 3, minute, 2);
+    assert_eq!(
+        (entries.get("kept"), entries.get("second")),
+        (None, Some(&2))
+    );
+    entries.put("old", 4, Duration::ZERO, 2);
+    assert_eq!(entries.take("old"), None);
 }

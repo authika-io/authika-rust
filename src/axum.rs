@@ -1,6 +1,7 @@
 //! Sign-in routes and an extractor for axum, with the `axum` feature.
 use crate::{
     asynchronous,
+    expiring::Expiring,
     flow::{is_redirect, lock, random},
     Error, SavedSession,
 };
@@ -12,10 +13,9 @@ use ::axum::{
     Router,
 };
 use std::{
-    collections::{HashMap, VecDeque},
     fmt,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::task::spawn_blocking;
 
@@ -38,13 +38,7 @@ pub trait SessionStore: Send + Sync {
 
 /// Keeps up to 100000 sessions of one process and drops the oldest beyond that.
 #[derive(Default)]
-pub struct MemorySessions(Mutex<Entries>);
-
-#[derive(Default)]
-struct Entries {
-    values: HashMap<String, (SavedSession, Instant)>,
-    order: VecDeque<String>,
-}
+pub struct MemorySessions(Mutex<Expiring<SavedSession>>);
 
 impl fmt::Debug for MemorySessions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -54,33 +48,16 @@ impl fmt::Debug for MemorySessions {
 
 impl SessionStore for MemorySessions {
     fn put(&self, id: &str, session: SavedSession, lifetime: Duration) -> Result<(), Error> {
-        let mut entries = lock(&self.0);
-        let now = Instant::now();
-        // Entries expire in insertion order because every one has the same lifetime.
-        while let Some(oldest) = entries.order.front() {
-            let live = entries.values.get(oldest).is_some_and(|(_, at)| *at > now);
-            if live && entries.order.len() < CAPACITY {
-                break;
-            }
-            let oldest = entries.order.pop_front().unwrap_or_default();
-            entries.values.remove(&oldest);
-        }
-        entries.values.insert(id.into(), (session, now + lifetime));
-        entries.order.push_back(id.into());
+        lock(&self.0).put(id, session, lifetime, CAPACITY);
         Ok(())
     }
 
     fn get(&self, id: &str) -> Result<Option<SavedSession>, Error> {
-        let entries = lock(&self.0);
-        let live = entries
-            .values
-            .get(id)
-            .filter(|(_, at)| *at > Instant::now());
-        Ok(live.map(|(session, _)| session.clone()))
+        Ok(lock(&self.0).get(id).cloned())
     }
 
     fn delete(&self, id: &str) -> Result<(), Error> {
-        lock(&self.0).values.remove(id);
+        lock(&self.0).take(id);
         Ok(())
     }
 }

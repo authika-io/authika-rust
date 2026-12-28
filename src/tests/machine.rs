@@ -263,3 +263,14 @@ async fn tokio_shares_machine_clients() {
     assert!(inspector.inspect("token").await.unwrap().active);
     assert!(inspector.authorize("Bearer token", "b").await.is_ok());
 }
+
+#[test]
+fn client_ids_are_form_encoded_in_the_header() {
+    let issuer = Machine::new();
+    let client = issuer.client("a-b_c+d:e f");
+    let tokens = client.service_tokens(&secret(), "demo.read").unwrap();
+    tokens.get().unwrap();
+    let expected = STANDARD.encode(format!("a-b_c%2Bd%3Ae%20f:{}", secret()));
+    let sent = issuer.sent()[0].authorization.clone();
+    assert_eq!(sent, Some(format!("Basic {expected}")));
+}

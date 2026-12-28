@@ -38,7 +38,7 @@ impl Runner {
                 self.session = Some(session);
                 answer
             }
-            "refresh" => twice(|| session().refresh())?,
+            "refresh" => json!({"access_token": session().refresh()?}),
             "sign_out" => {
                 session().sign_out()?;
                 json!({})
@@ -69,7 +69,7 @@ impl Runner {
     }
 }
 
-/// Two callers at once must share one request.
+/// Two callers must get the same token.
 fn twice(call: impl Fn() -> Result<String, Error> + Sync) -> Result<Value, Error> {
     let (first, second) = thread::scope(|scope| {
         let other = scope.spawn(&call);

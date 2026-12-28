@@ -1,5 +1,6 @@
 //! Whole sign-ins: authorization with PKCE, code exchange, refresh and sign-out.
 use crate::{
+    expiring::Expiring,
     sender::{is_opaque, Form, Sender},
     Client, Error, Identity,
 };
@@ -12,10 +13,9 @@ use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
-    collections::{HashMap, VecDeque},
     fmt,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const LIFETIME: Duration = Duration::from_secs(600);
@@ -50,13 +50,7 @@ pub trait TransactionStore: Send + Sync {
 
 /// Keeps up to 10000 pending sign-ins of one process and drops the oldest beyond that.
 #[derive(Default)]
-pub struct MemoryStore(Mutex<Entries>);
-
-#[derive(Default)]
-struct Entries {
-    values: HashMap<String, (Pending, Instant)>,
-    order: VecDeque<String>,
-}
+pub struct MemoryStore(Mutex<Expiring<Pending>>);
 
 impl fmt::Debug for MemoryStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -66,27 +60,12 @@ impl fmt::Debug for MemoryStore {
 
 impl TransactionStore for MemoryStore {
     fn put(&self, key: &str, value: Pending, lifetime: Duration) -> Result<(), Error> {
-        let mut entries = lock(&self.0);
-        let now = Instant::now();
-        // Entries expire in insertion order because every one has the same lifetime.
-        while let Some(oldest) = entries.order.front() {
-            let live = entries.values.get(oldest).is_some_and(|(_, at)| *at > now);
-            if live && entries.order.len() < CAPACITY {
-                break;
-            }
-            let oldest = entries.order.pop_front().unwrap_or_default();
-            entries.values.remove(&oldest);
-        }
-        entries.values.insert(key.into(), (value, now + lifetime));
-        entries.order.push_back(key.into());
+        lock(&self.0).put(key, value, lifetime, CAPACITY);
         Ok(())
     }
 
     fn take(&self, key: &str) -> Result<Option<Pending>, Error> {
-        let entry = lock(&self.0).values.remove(key);
-        Ok(entry
-            .filter(|(_, until)| *until > Instant::now())
-            .map(|(value, _)| value))
+        Ok(lock(&self.0).take(key))
     }
 }
 

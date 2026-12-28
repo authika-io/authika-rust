@@ -5,6 +5,14 @@ use crate::{
     Client, Error,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+
+/// Forms leave these characters as they are.
+const FORM: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'*')
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_');
 
 pub(crate) type Form = Vec<(&'static str, String)>;
 
@@ -28,6 +36,8 @@ impl Sender {
         let audience = self.client.audience();
         let authorization = match &self.secret {
             Some(secret) => {
+                // Form-encoded before joining (RFC 6749 section 2.3.1). Secrets need no encoding.
+                let audience = utf8_percent_encode(audience, FORM);
                 let credential = STANDARD.encode(format!("{audience}:{secret}"));
                 Some(format!("Basic {credential}"))
             }

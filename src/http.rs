@@ -1,5 +1,13 @@
-//! Loopback requests without redirects, proxies, pooling or retries.
+//! Requests with one deadline each, without redirects, proxies, pooling or retries.
 use std::time::Duration;
+
+/// Default limit for a whole request.
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Whether a limit is positive and at most ten seconds.
+pub(crate) fn acceptable(timeout: Duration) -> bool {
+    !timeout.is_zero() && timeout <= Duration::from_secs(10)
+}
 
 #[derive(Clone)]
 pub(crate) struct Request {
@@ -26,9 +34,9 @@ pub(crate) trait Transport: Send + Sync {
     fn send(&self, request: Request) -> Result<Reply, Failure>;
 }
 
-pub(crate) struct Loopback(ureq::Agent);
+pub(crate) struct Network(ureq::Agent);
 
-impl Loopback {
+impl Network {
     pub fn new(timeout: Duration) -> Self {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(timeout))
@@ -41,7 +49,7 @@ impl Loopback {
     }
 }
 
-impl Transport for Loopback {
+impl Transport for Network {
     fn send(&self, request: Request) -> Result<Reply, Failure> {
         let bearer = request.bearer.map(|b| format!("Bearer {b}"));
         let sent = match request.form {

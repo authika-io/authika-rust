@@ -10,7 +10,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked
+      - run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo clippy --locked --all-targets --all-features -- -D warnings && cargo test --locked --all-features
   plugin:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

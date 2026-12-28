@@ -1,22 +1,24 @@
-//! Client for Authika's synthetic loopback issuer and administration example.
+//! Backend SDK for Authika.
 //!
-//! [`Client`] verifies sign-ins and [`Admin`] manages the records of one realm.
-//! Both are limited to fictional identities on the local machine.
+//! [`Client`] verifies sign-ins of one realm. [`Admin`] manages the records of one realm
+//! in the local administration example. The `async` feature adds both for Tokio.
 #![warn(clippy::all)]
 
-#[cfg(doctest)]
+#[cfg(all(doctest, feature = "async"))]
 #[doc = include_str!("../README.md")]
 struct Readme;
 
 mod admin;
+#[cfg(feature = "async")]
+pub mod asynchronous;
 mod contract;
 mod http;
 mod keys;
 mod login;
 
-pub use admin::{Admin, AdminError, Entry, Page, Record, Records};
+pub use admin::{Admin, AdminBuilder, AdminError, Entry, Page, Record, Records};
 pub use contract::{SPEC_DIGEST, SPEC_VERSION};
-pub use login::{Client, Error, Identity, Login};
+pub use login::{Client, ClientBuilder, Error, Identity, Login};
 
 #[cfg(test)]
 mod tests;

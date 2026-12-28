@@ -90,7 +90,7 @@ fn unix() -> u64 {
 impl Signer {
     fn token(&self, change: Value) -> String {
         let mut claims = json!({"iss": EAST, "aud": "east-web", "sub": "east-alice",
-            "nonce": "nonce", "iat": unix(), "exp": unix() + 120});
+            "nonce": "nonce", "iat": unix(), "exp": unix() + 300});
         for (name, value) in change.as_object().unwrap() {
             claims[name] = value.clone();
         }
@@ -130,10 +130,9 @@ impl Setup {
         let http = Fixture::new(issuer(keys));
         let now = Arc::new(Mutex::new(Instant::now()));
         let clock = now.clone();
-        let client = Client::with(EAST, "east-web", http.clone(), move || {
-            *clock.lock().unwrap()
-        })
-        .unwrap();
+        let client = Client::demo_builder(EAST, "east-web")
+            .with(http.clone(), move || *clock.lock().unwrap())
+            .unwrap();
         Self { client, http, now }
     }
     fn login(&self, token: &str) -> Result<Identity, Error> {
@@ -172,17 +171,24 @@ fn rejects_bad_tokens_before_sending_the_bearer() {
     for change in [
         json!({"iss": "http://127.0.0.1:8081/west"}),
         json!({"aud": "west-web"}),
-        json!({"aud": ["east-web"]}),
+        json!({"aud": ["east-web", "other"]}),
+        json!({"aud": []}),
         json!({"nonce": "other"}),
-        json!({"sub": "west-alice"}),
+        json!({"sub": ""}),
+        json!({"sub": 1}),
         json!({"exp": now}),
-        json!({"iat": now + 60}),
+        json!({"iat": now + 90}),
+        json!({"nbf": now + 90}),
+        json!({"nbf": "0"}),
         json!({"exp": now + 500}),
         json!({"exp": null}),
-        json!({"extra": true}),
+        json!({"exp": now as f64 + 60.5}),
     ] {
         assert_eq!(setup.login(&key.token(change)), Err(Error::Denied));
     }
+    setup
+        .login(&key.token(json!({"aud": ["east-web"], "iat": now + 30, "auth_time": now})))
+        .unwrap();
     let valid = key.token(json!({}));
     let unsigned = format!("{}.AAAA", valid.rsplit_once('.').unwrap().0);
     let mut hmac = Header::new(Algorithm::HS256);
@@ -197,11 +203,11 @@ fn rejects_bad_tokens_before_sending_the_bearer() {
     ] {
         assert_eq!(setup.login(&token), Err(Error::Denied));
     }
-    for bearer in ["", "short", "a\r\nX: b", &"!".repeat(43)] {
+    for bearer in ["", "a\r\nX: b", "a b", &"a".repeat(257)] {
         let login = setup.client.login("nonce").unwrap();
         assert_eq!(login.complete(&valid, bearer), Err(Error::Denied));
     }
-    assert_eq!(setup.http.count("/userinfo"), 0);
+    assert_eq!(setup.http.count("/userinfo"), 1);
 }
 
 #[test]
@@ -216,6 +222,195 @@ fn configuration_cannot_cross_realms() {
     }
     let client = Client::demo(EAST, "east-web").unwrap();
     assert!(client.login("").is_err() && client.login(&"n".repeat(257)).is_err());
+}
+
+#[test]
+fn options_and_issuers_are_checked() {
+    let tail = |length: usize| format!("https://login.example.test/{}", "a".repeat(length));
+    for issuer in [
+        "https://login.example.test",
+        "https://login.example.test:8443/realms/demo",
+        "http://127.0.0.1:8080/realms/demo",
+        "http://[::1]:8080",
+        "http://[::1]",
+        &tail(400),
+    ] {
+        assert!(Client::new(issuer, "web").is_ok(), "{issuer}");
+    }
+    for issuer in [
+        "",
+        "ftp://a",
+        "https://",
+        "http://login.example.test",
+        "http://localhost:80",
+        "http://127.0.0.1.example.test",
+        "http://::1",
+        "https://login.example.test/",
+        "https://login.example.test:",
+        "https://login.example.test:https",
+        "https://u@login.example.test",
+        "https://login.example.test/a?b",
+        "https://login.example.test/../a",
+        "https://login.example.test\n",
+        "https://-a",
+        &tail(500),
+    ] {
+        assert!(Client::new(issuer, "web").is_err(), "{issuer}");
+    }
+    assert!(Client::new("https://login.example.test", "").is_err());
+    for limit in [Duration::ZERO, Duration::from_millis(10_001)] {
+        let client = Client::demo_builder(EAST, "east-web").timeout(limit);
+        assert_eq!(client.build().unwrap_err(), Error::Denied);
+        let admin = Admin::builder("east", &secret()).timeout(limit);
+        assert_eq!(admin.build().unwrap_err(), AdminError::Invalid);
+    }
+    let admin = || Admin::builder("east", &secret()).timeout(Duration::from_secs(10));
+    assert!(admin().retry_delay(Duration::from_secs(1)).build().is_ok());
+    let slow = admin().retry_delay(Duration::from_millis(1001));
+    assert!(!format!("{slow:?}").contains("sss"));
+    assert_eq!(slow.build().unwrap_err(), AdminError::Invalid);
+}
+
+#[test]
+fn trusted_keys_replace_the_lookup() {
+    let (key, other) = (signer("one"), signer("two"));
+    let builder = |keys: Value| {
+        let builder = Client::demo_builder(EAST, "east-web").trusted_keys(&keys.to_string());
+        let http = Fixture::new(issuer(json!(null)));
+        (builder.with(http.clone(), Instant::now), http)
+    };
+    let (client, http) = builder(json!({"keys": [key.jwk]}));
+    let complete = |token: &str| {
+        let login = client.as_ref().unwrap().login("nonce").unwrap();
+        login.complete(token, &access())
+    };
+    complete(&key.token(json!({}))).unwrap();
+    assert_eq!(complete(&other.token(json!({}))), Err(Error::Denied));
+    assert_eq!((http.count("/keys"), http.count("/userinfo")), (0, 1));
+    for keys in [
+        json!({"keys": []}),
+        json!({}),
+        json!({"keys": [key.jwk, key.jwk]}),
+    ] {
+        assert!(builder(keys).0.is_err());
+    }
+}
+
+#[test]
+fn a_configured_issuer_is_asked_for_its_endpoints_once() {
+    const REALM: &str = "https://login.example.test/realms/demo";
+    let key = signer("one");
+    let token = key.token(json!({"iss": REALM, "aud": "web", "sub": "alice"}));
+    let valid = json!({"issuer": REALM, "jwks_uri": format!("{REALM}/keys"),
+        "userinfo_endpoint": format!("{REALM}/userinfo")});
+    let with = |name: &str, value: &str| {
+        let mut document = valid.clone();
+        document[name] = json!(value);
+        document
+    };
+    let serve = |document: Value| {
+        let keys = json!({"keys": [key.jwk]});
+        move |request: &Request| match request.url.strip_prefix(REALM) {
+            Some("/.well-known/openid-configuration") => ok(&document),
+            Some("/keys") => ok(&keys),
+            Some("/userinfo") => ok(json!({"sub": "alice"})),
+            _ => panic!("unexpected route"),
+        }
+    };
+    for (document, accepted) in [
+        (valid.clone(), true),
+        (json!([]), false),
+        (
+            with("issuer", "https://login.example.test/realms/other"),
+            false,
+        ),
+        (with("jwks_uri", "https://other.example.test/keys"), false),
+        (with("jwks_uri", &format!("{REALM}/../other/keys")), false),
+        (
+            with("userinfo_endpoint", &format!("{REALM}2/userinfo")),
+            false,
+        ),
+    ] {
+        let http = Fixture::new(serve(document));
+        let now = Arc::new(Mutex::new(Instant::now()));
+        let clock = now.clone();
+        let client = Client::builder(REALM, "web")
+            .with(http.clone(), move || *clock.lock().unwrap())
+            .unwrap();
+        let complete = || client.login("nonce")?.complete(&token, &access());
+        if !accepted {
+            assert_eq!(complete(), Err(Error::Unavailable));
+            assert_eq!(client.user_info(&access()), Err(Error::Unavailable));
+            assert_eq!(http.log.lock().unwrap().len(), 1);
+            http.answer(serve(valid.clone()));
+            *now.lock().unwrap() += Duration::from_secs(5);
+        }
+        let before = http.count("configuration");
+        assert_eq!(complete().unwrap().issuer(), REALM);
+        assert_eq!(client.user_info(&access()).unwrap().subject(), "alice");
+        assert_eq!(http.count("configuration"), before + 1);
+    }
+}
+
+#[cfg(feature = "async")]
+mod asynchronous {
+    use super::*;
+    use crate::asynchronous;
+
+    #[tokio::test]
+    async fn dropping_one_sign_in_does_not_affect_the_others() {
+        let key = signer("one");
+        let setup = Setup::new(json!({"keys": [key.jwk]}));
+        let mut serve = issuer(json!({"keys": [key.jwk]}));
+        setup.http.answer(move |request| {
+            std::thread::sleep(Duration::from_millis(100));
+            serve(request)
+        });
+        let client = asynchronous::Client::from(setup.client.clone());
+        let token = key.token(json!({}));
+        let access = access();
+        let sign_in = || client.login("nonce").unwrap().complete(&token, &access);
+        // The only thread of this runtime stays free, so the limit applies.
+        let limit = Duration::from_millis(20);
+        assert!(tokio::time::timeout(limit, sign_in()).await.is_err());
+        let (first, second) = tokio::join!(sign_in(), sign_in());
+        assert_eq!(first, second);
+        assert_eq!(client.user_info(&access).await, first);
+        assert_eq!(setup.http.count("/keys"), 1);
+    }
+
+    #[tokio::test]
+    async fn admin_operations_match_the_blocking_client() {
+        let (client, http) = admin(vec![
+            ok(record()),
+            ok(record()),
+            ok(record()),
+            ok(record()),
+            ok(record()),
+            ok("null"),
+            ok(json!({"items": [entry("a"), entry("b")], "next": "b"})),
+            ok(json!({"items": [entry("c")], "next": null})),
+            status(403),
+        ]);
+        let users = asynchronous::Admin::from(client).users();
+        users.read("alice").await.unwrap();
+        users.create("alice", "demo").await.unwrap();
+        users.update("alice", "demo", VERSION).await.unwrap();
+        users.disable("alice", VERSION).await.unwrap();
+        users.enable("alice", VERSION).await.unwrap();
+        users.delete("alice", VERSION).await.unwrap();
+        let mut ids = Vec::new();
+        let mut entries = users.all(2);
+        while let Some(entry) = entries.next().await {
+            ids.push(entry.unwrap().id);
+        }
+        assert_eq!(ids, ["a", "b", "c"]);
+        let mut denied = users.all(2);
+        assert_eq!(denied.next().await, Some(Err(AdminError::Denied)));
+        assert_eq!(denied.next().await, None);
+        assert_eq!(users.read("Not").await, Err(AdminError::Invalid));
+        assert_eq!(http.log.lock().unwrap().len(), 9);
+    }
 }
 
 #[test]
@@ -269,7 +464,8 @@ fn revoked_or_invalid_sets_clear_the_cache() {
         json!({}),
         json!([]),
         json!({"keys": [old.jwk, old.jwk]}),
-        json!({"keys": [old.jwk, next.jwk, with("kid", json!("third"))]}),
+        json!({"keys": [old.jwk, next.jwk, with("kid", json!("3")), with("kid", json!("4"))]}),
+        json!({"keys": [old.jwk, {"kty": "EC", "kid": "ec"}]}),
         json!({"keys": [old.jwk, with("d", json!("private"))]}),
         json!({"keys": [old.jwk, with("use", json!("enc"))]}),
         json!({"keys": [old.jwk, with("alg", json!("RS512"))]}),
@@ -293,11 +489,15 @@ fn userinfo_distinguishes_denial_from_outage() {
                 body: body.into(),
             })
         });
-        Client::with(EAST, "east-web", http, Instant::now).unwrap()
+        Client::demo_builder(EAST, "east-web")
+            .with(http, Instant::now)
+            .unwrap()
     };
     for (status, body, expected) in [
         (401, "", Error::Denied),
-        (200, r#"{"sub":"west-alice"}"#, Error::Denied),
+        (403, "", Error::Denied),
+        (200, r#"{"sub":""}"#, Error::Denied),
+        (200, "{}", Error::Denied),
         (200, "[]", Error::Denied),
         (302, "", Error::Unavailable),
         (429, "", Error::Unavailable),
@@ -519,7 +719,7 @@ fn transport_refuses_redirects_oversized_bodies_and_timeouts() {
             listener.set_nonblocking(true).unwrap();
             assert!(listener.accept().is_err(), "request was repeated");
         });
-        let result = crate::http::Loopback::new(Duration::from_millis(200)).send(Request {
+        let result = crate::http::Network::new(Duration::from_millis(200)).send(Request {
             url,
             bearer: Some(access()),
             form: None,
@@ -537,5 +737,7 @@ fn transport_refuses_redirects_oversized_bodies_and_timeouts() {
         serve(Some(head("200 OK", 11) + "12345678901")),
         Err(Failure::TooLarge)
     );
+    let slow = head("200 OK", 9) + "one";
+    assert_eq!(serve(Some(slow)), Err(Failure::Unavailable));
     assert_eq!(serve(None), Err(Failure::Unavailable));
 }

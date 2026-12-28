@@ -1,6 +1,6 @@
 use crate::{
     contract::{ENDPOINT, ERRORS, MAX_PAGE, RETRYABLE},
-    http::{Failure, Loopback, Reply, Request, Transport},
+    http::{acceptable, Failure, Network, Reply, Request, Transport, TIMEOUT},
 };
 use serde::{de::DeserializeOwned, Deserialize};
 use std::{fmt, sync::Arc, thread, time::Duration};
@@ -118,6 +118,52 @@ impl fmt::Debug for Admin {
     }
 }
 
+/// Options for an [`Admin`].
+#[must_use]
+pub struct AdminBuilder {
+    realm: String,
+    credential: String,
+    timeout: Duration,
+    retry_delay: Duration,
+}
+
+impl AdminBuilder {
+    /// Limit each whole request. Three seconds by default and at most ten.
+    pub fn timeout(mut self, limit: Duration) -> Self {
+        self.timeout = limit;
+        self
+    }
+
+    /// Wait before the second attempt of a read, and twice as long before the third.
+    /// 100 milliseconds by default and at most one second.
+    pub fn retry_delay(mut self, delay: Duration) -> Self {
+        self.retry_delay = delay;
+        self
+    }
+
+    /// Refuse options out of range and credentials of another realm.
+    pub fn build(self) -> Result<Admin, AdminError> {
+        check(
+            acceptable(self.timeout) && self.retry_delay <= Duration::from_secs(1),
+            AdminError::Invalid,
+        )?;
+        Admin::with(
+            &self.realm,
+            &self.credential,
+            Network::new(self.timeout),
+            self.retry_delay,
+        )
+    }
+}
+
+impl fmt::Debug for AdminBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AdminBuilder")
+            .field("realm", &self.realm)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Users or clients of the realm.
 #[derive(Clone, Debug)]
 pub struct Records {
@@ -152,8 +198,17 @@ fn valid(record: &Record) -> bool {
 impl Admin {
     /// Accept a realm credential. Least privilege excludes the platform operator.
     pub fn new(realm: &str, credential: &str) -> Result<Self, AdminError> {
-        let http = Loopback::new(Duration::from_secs(3));
-        Self::with(realm, credential, http, Duration::from_millis(100))
+        Self::builder(realm, credential).build()
+    }
+
+    /// Like [`Admin::new`], with options.
+    pub fn builder(realm: &str, credential: &str) -> AdminBuilder {
+        AdminBuilder {
+            realm: realm.into(),
+            credential: credential.into(),
+            timeout: TIMEOUT,
+            retry_delay: Duration::from_millis(100),
+        }
     }
 
     pub(crate) fn with(

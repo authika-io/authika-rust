@@ -1,10 +1,8 @@
 # Authika Rust backend SDK
 
-This pre-release crate supports the
-[synthetic Authika issuer](https://github.com/authika-io/authika/blob/main/docs/oidc-demo.md)
-on an isolated developer machine ([#154](https://github.com/authika-io/authika/issues/154)).
-Use Rust 1.88 or newer with a C toolchain. Anyone with local access can obtain
-a demo identity, so never use these identities for real access control.
+This crate checks sign-ins of one Authika realm. Use Rust 1.88 or newer with a C
+toolchain. It is a pre-release without a human security review, so do not use it
+for real identities yet.
 
 ```toml
 [dependencies]
@@ -17,8 +15,8 @@ authika = { path = "../authika-rust" }
 # fn example(nonce: &str, id_token: &str, access_token: &str) -> Result<(), authika::Error> {
 use authika::Client;
 
-// Once per realm. Clones share the key cache.
-let client = Client::demo("http://127.0.0.1:8081/east", "east-web")?;
+// Once per realm, from trusted configuration. Clones share the key cache.
+let client = Client::new("https://login.example.com/realms/demo", "web")?;
 
 // At authorization start. Keep it with the server-side transaction.
 let login = client.login(nonce)?;
@@ -30,26 +28,60 @@ println!("{} at {}", identity.subject(), identity.issuer());
 # }
 ```
 
-`complete` consumes the login, so reusing it does not compile. Creating a new
-login from an old nonce defeats this. Replicas need a shared store that
-consumes each transaction atomically.
+Use both the issuer and the subject for the account key. `complete` checks the ID
+token first. Only then does it send the access token to the issuer and require
+the same person. `Client::user_info` checks again later that the session is alive.
 
-The client checks RS256, key ID, issuer, the sole audience, nonce, subject,
-issue time and a lifetime of at most 120 seconds. Only then does it send the
-access token to the realm's UserInfo route and require the same subject.
-`Client::user_info` repeats that check for a live session. `Error::Denied`
-means the sign-in is invalid and `Error::Unavailable` that the issuer gave no
-usable answer. Start a new authorization after either.
+- `Error::Denied` means that the sign-in is invalid, `Error::Unavailable` that
+  the issuer gave no usable answer. Start a new authorization after either.
+- `complete` consumes the login, so reusing it does not compile. Creating a new
+  login from an old nonce defeats this. Replicas need a shared store that
+  consumes each transaction atomically.
 
-Keys are cached for 60 seconds. Lookups start at most every five
-seconds, also for unknown key IDs, and concurrent callers share one. Both keys
-of a rotation are accepted. An outage leaves unexpired keys usable, and an
-empty or malformed key set clears the cache at once, so sign-in fails closed.
-A revoked key can stay trusted for up to 60 seconds when nothing triggers a
-lookup.
+| `Client::builder` option | Meaning |
+| --- | --- |
+| `timeout` | Limit for each whole request, three seconds by default and at most ten |
+| `trusted_keys` | JWKS with one to three keys, which replaces the lookup at the issuer |
 
-Calls block for up to three seconds per request. Use your runtime's blocking
-pool, such as `tokio::task::spawn_blocking`, from asynchronous code.
+The issuer needs HTTPS with a certificate from a public authority. HTTP works
+only on `127.0.0.1` and `[::1]`. The endpoints come from the discovery document.
+They are read once and must lie below the issuer. Requests use no redirects,
+proxies or retries.
+
+ID tokens need RS256, the exact issuer, a sole audience, the nonce, a subject and
+a lifetime of at most 300 seconds. Issue times up to 60 seconds ahead are
+accepted, because clocks differ. The shared rules are in the
+[SDK contract](https://github.com/authika-io/authika/blob/main/docs/sdk-contract.md).
+
+Keys are cached for 60 seconds. Lookups start at most every five seconds, also
+for unknown key IDs, and concurrent callers share one. All keys of a rotation
+are accepted. An outage leaves unexpired keys usable, and an empty or malformed
+key set clears the cache at once, so sign-in fails closed. A revoked key can stay
+trusted for up to 60 seconds when nothing triggers a lookup.
+
+`Client::demo` accepts only the two
+[synthetic issuers](https://github.com/authika-io/authika/blob/main/docs/oidc-demo.md)
+on port 8081 with their web clients.
+
+## Tokio
+
+Calls block. With the `async` feature, use the same operations from Tokio.
+
+```rust,no_run
+# async fn example(nonce: &str, id: &str, access: &str) -> Result<(), Box<dyn std::error::Error>> {
+use authika::{asynchronous, Client};
+
+let client = Client::new("https://login.example.com/realms/demo", "web")?;
+let client = asynchronous::Client::from(client);
+let identity = client.login(nonce)?.complete(id, access).await?;
+# Ok(())
+# }
+```
+
+`asynchronous::Admin` is made from an `Admin` in the same way, and
+`users.all(100).next().await` walks over the records. Requests run on Tokio's
+blocking pool. Dropping a future does not stop work that has started: a key lookup
+still serves others, and an admin write may have been applied.
 
 ## Admin client
 
@@ -78,6 +110,8 @@ for user in users.all(100) {
 - Reads and listings are tried at most three times with a short backoff.
   Writes are sent once. After `unavailable` a write may
   have been applied, so read the record before trying again.
+- `Admin::builder` takes a `timeout` and a `retry_delay`. They default to three
+  seconds per request and 100 ms before the second attempt.
 - `AdminError::code` is `invalid`, `unauthorized`, `denied`, `not_found`, `conflict`,
   `unavailable` or `invalid_response`.
 
@@ -88,17 +122,22 @@ and regenerate it instead of editing that file.
 ## Dependencies
 
 - `jsonwebtoken` 12 with AWS-LC verifies signatures, as in the Authika issuer.
-- `ureq` 3 sends requests, without TLS, proxies, pooling or redirects.
+- `ureq` 3 with rustls and AWS-LC sends requests.
+- `base64` decodes token headers and key sizes.
+- `tokio` is used only with the `async` feature.
 - `serde` and `serde_json` read the answers.
 
 ## Tests and limits
 
-Run `cargo test` and `cargo clippy --all-targets -- -D warnings`. Tests need
+Run `cargo test --all-features` and
+`cargo clippy --all-targets --all-features -- -D warnings`. Tests need
 OpenSSL on PATH to generate disposable keys. `cargo run --example live` and
 `cargo run --example live_admin` read synthetic input from the Authika runner.
 
-Production issuers, TLS, durable transactions and human security review are
-outside this demo.
+`cases` runs the cases that all backend SDKs share.
+
+Code exchange, durable transactions and human security review remain
+prerequisites for broader use.
 
 ## Plugin developers
 

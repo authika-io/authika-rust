@@ -102,6 +102,39 @@ trusted for up to 60 seconds when nothing triggers a lookup.
 [synthetic issuers](https://github.com/authika-io/authika/blob/main/docs/oidc-demo.md)
 on port 8081 with their web clients.
 
+## Machine clients
+
+A service without a person gets its own access tokens, and an API checks the
+tokens of its callers. In both cases the audience is the client ID of your own
+service. So far only the
+[synthetic issuer](https://github.com/authika-io/authika/blob/main/docs/oidc-demo.md)
+offers this, not the sign-in service.
+
+```rust,no_run
+# fn example(issuer: &str, client_secret: &str, api_secret: &str, header: &str) -> Result<(), authika::Error> {
+use authika::Client;
+
+let service = Client::new(issuer, "east-service")?;
+let tokens = service.service_tokens(client_secret, "demo.read")?;
+let access_token = tokens.get()?;
+
+let inspector = Client::new(issuer, "east-inspector")?.inspector(api_secret)?;
+let caller = inspector.authorize(header, "demo.read")?;
+println!("{:?}", caller.client_id);
+# Ok(())
+# }
+```
+
+- `get` keeps the token until 30 seconds before it expires, or half of a
+  shorter life. Simultaneous calls share one request. An outage leaves an unexpired token usable, and a
+  failed request is repeated after five seconds at the earliest.
+- `authorize` checks the `Authorization` header and one scope. `inspect` only
+  returns what the issuer says about a token: active, client ID and scopes.
+- `Error::Denied` means that the token or scope is missing. `Error::Unavailable` means that
+  the issuer gave no clear answer, so grant nothing. Refused credentials of the
+  API itself also count as unavailable.
+- Inspections are never cached, so a revocation counts at once.
+
 ## Tokio
 
 Calls block. With the `async` feature, use the same operations from Tokio.

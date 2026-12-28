@@ -1,17 +1,13 @@
 //! Whole sign-ins: authorization with PKCE, code exchange, refresh and sign-out.
 use crate::{
-    http::{Failure, Reply, Request},
-    keys::{is_segment, Endpoints},
+    sender::{is_opaque, Form, Sender},
     Client, Error, Identity,
 };
 use aws_lc_rs::{
     constant_time::verify_slices_are_equal,
     digest::{digest, SHA256},
 };
-use base64::{
-    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
-    Engine,
-};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -24,8 +20,6 @@ use std::{
 
 const LIFETIME: Duration = Duration::from_secs(600);
 const CAPACITY: usize = 10000;
-
-type Form = Vec<(&'static str, String)>;
 
 /// A started sign-in. Treat it as a secret.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,9 +97,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Options for a [`SignIn`].
 #[must_use]
 pub struct SignInBuilder {
-    client: Client,
+    sender: Sender,
     redirect_uri: String,
-    client_secret: Option<String>,
     scope: String,
     store: Box<dyn TransactionStore>,
 }
@@ -119,9 +112,11 @@ impl fmt::Debug for SignInBuilder {
 impl SignInBuilder {
     pub(crate) fn new(client: Client, redirect_uri: &str) -> Self {
         Self {
-            client,
+            sender: Sender {
+                client,
+                secret: None,
+            },
             redirect_uri: redirect_uri.into(),
-            client_secret: None,
             scope: "openid".into(),
             store: Box::<MemoryStore>::default(),
         }
@@ -129,7 +124,7 @@ impl SignInBuilder {
 
     /// Authenticate an application that has a secret.
     pub fn client_secret(mut self, secret: &str) -> Self {
-        self.client_secret = Some(secret.into());
+        self.sender.secret = Some(secret.into());
         self
     }
 
@@ -153,7 +148,7 @@ impl SignInBuilder {
             || self.scope.len() > 256
             || scopes.next() != Some("openid")
             || !scopes.all(|scope| !scope.is_empty() && scope.bytes().all(plain))
-            || self.client_secret.as_deref().is_some_and(|s| !is_opaque(s))
+            || self.sender.secret.as_deref().is_some_and(|s| !is_opaque(s))
         {
             return Err(Error::Denied);
         }
@@ -178,10 +173,6 @@ fn is_redirect(value: &str) -> bool {
         && !value.contains(['#', '\\'])
         && !authority.contains('@')
         && (secure || loopback)
-}
-
-fn is_opaque(value: &str) -> bool {
-    value.len() <= 256 && is_segment(value)
 }
 
 fn random() -> Result<String, Error> {
@@ -232,7 +223,7 @@ pub struct SignIn(Arc<SignInBuilder>);
 impl fmt::Debug for SignIn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SignIn")
-            .field("client", &self.0.client)
+            .field("client", &self.0.sender.client)
             .finish_non_exhaustive()
     }
 }
@@ -261,14 +252,14 @@ struct Tokens {
 impl SignIn {
     /// Create a sign-in for one browser.
     pub fn start(&self) -> Result<Start, Error> {
-        let url = self.endpoint(|found| found.authorization)?;
+        let url = self.0.sender.endpoint(|found| found.authorization)?;
         let (handle, state) = (random()?, random()?);
         let (nonce, verifier) = (random()?, random()?);
         let challenge = URL_SAFE_NO_PAD.encode(digest(&SHA256, verifier.as_bytes()));
         let url = encode(
             &url,
             &[
-                ("client_id", self.0.client.audience()),
+                ("client_id", self.0.sender.client.audience()),
                 ("redirect_uri", &self.0.redirect_uri),
                 ("response_type", "code"),
                 ("scope", &self.0.scope),
@@ -303,7 +294,7 @@ impl SignIn {
         let state = only(&fields, "state")?;
         verify_slices_are_equal(state.as_bytes(), pending.state.as_bytes())
             .map_err(|_| Error::Denied)?;
-        if only(&fields, "iss")? != self.0.client.issuer()
+        if only(&fields, "iss")? != self.0.sender.client.issuer()
             || fields.iter().any(|(name, _)| name == "error")
         {
             return Err(Error::Denied);
@@ -315,14 +306,14 @@ impl SignIn {
             ("redirect_uri", self.0.redirect_uri.clone()),
         ])?;
         let id = tokens.id.as_deref().ok_or(Error::Denied)?;
-        let login = self.0.client.login(&pending.nonce)?;
+        let login = self.0.sender.client.login(&pending.nonce)?;
         let identity = login.complete(id, &tokens.access)?;
         Ok(self.session(identity, tokens))
     }
 
     /// Continue with data from [`Session::save`]. Only one holder may refresh at a time.
     pub fn resume(&self, saved: SavedSession) -> Result<Session, Error> {
-        let client = &self.0.client;
+        let client = &self.0.sender.client;
         if saved.issuer != client.issuer()
             || saved.audience != client.audience()
             || !is_opaque(&saved.access_token)
@@ -353,12 +344,11 @@ impl SignIn {
         }))
     }
 
-    fn endpoint(&self, choose: impl Fn(Endpoints) -> Option<String>) -> Result<String, Error> {
-        choose(self.0.client.endpoints()?).ok_or(Error::Unavailable)
-    }
-
     fn exchange(&self, form: Form) -> Result<Tokens, Error> {
-        let body = self.post(self.endpoint(|found| found.token)?, form)?;
+        let body = self
+            .0
+            .sender
+            .post(self.0.sender.endpoint(|found| found.token)?, form)?;
         let answer: Map<String, Value> =
             serde_json::from_slice(&body).map_err(|_| Error::Denied)?;
         let text = |name: &str| answer.get(name).and_then(Value::as_str);
@@ -371,35 +361,6 @@ impl SignIn {
                 id: text("id_token").map(Into::into),
             }),
             _ => Err(Error::Denied),
-        }
-    }
-
-    /// Send a form once. A lost answer may have used up the code or token.
-    fn post(&self, url: String, mut form: Form) -> Result<Vec<u8>, Error> {
-        let audience = self.0.client.audience();
-        let authorization = match &self.0.client_secret {
-            Some(secret) => {
-                let credential = STANDARD.encode(format!("{audience}:{secret}"));
-                Some(format!("Basic {credential}"))
-            }
-            None => {
-                form.push(("client_id", audience.into()));
-                None
-            }
-        };
-        let reply = self.0.client.transport().send(Request {
-            url,
-            authorization,
-            form: Some(form),
-            limit: 16384,
-        });
-        match reply {
-            Ok(Reply { status: 200, body }) => Ok(body),
-            Ok(Reply {
-                status: 400 | 401, ..
-            }) => Err(Error::Denied),
-            Err(Failure::TooLarge) => Err(Error::Denied),
-            _ => Err(Error::Unavailable),
         }
     }
 }
@@ -511,14 +472,15 @@ impl Session {
         }
         let _turn = lock(&self.0.turn);
         let token = lock(&self.0.state).refresh.clone();
-        let url = self.0.app.endpoint(|found| found.revocation)?;
-        self.0.app.post(url, vec![("token", token)]).map(drop)
+        let sender = &self.0.app.0.sender;
+        let url = sender.endpoint(|found| found.revocation)?;
+        sender.post(url, vec![("token", token)]).map(drop)
     }
 
     /// Address that also ends the browser session at the issuer. It can return to a
     /// registered address.
     pub fn sign_out_url(&self, return_to: Option<&str>) -> Result<String, Error> {
-        let url = self.0.app.endpoint(|found| found.end_session)?;
+        let url = self.0.app.0.sender.endpoint(|found| found.end_session)?;
         let mut fields = vec![("id_token_hint", self.0.id_token.as_str())];
         if let Some(address) = return_to {
             if !is_redirect(address) {
@@ -537,7 +499,7 @@ impl Session {
         }
         Ok(SavedSession {
             issuer: self.0.identity.issuer().into(),
-            audience: self.0.app.0.client.audience().into(),
+            audience: self.0.app.0.sender.client.audience().into(),
             subject: self.0.identity.subject().into(),
             id_token: self.0.id_token.clone(),
             access_token: state.access.clone(),

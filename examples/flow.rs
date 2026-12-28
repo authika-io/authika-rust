@@ -1,5 +1,5 @@
-//! Runs one sign-in at a time for the shared flow test. One JSON command and one answer per line.
-use authika::{Client, Error, Session, SignIn};
+//! Runs sign-ins and machine clients for the shared live tests. One JSON command and one answer per line.
+use authika::{Client, Error, Inspector, ServiceTokens, Session, SignIn};
 use serde_json::{json, Value};
 use std::{io::BufRead, thread};
 
@@ -7,6 +7,8 @@ use std::{io::BufRead, thread};
 struct Runner {
     app: Option<SignIn>,
     session: Option<Session>,
+    tokens: Option<ServiceTokens>,
+    inspector: Option<Inspector>,
 }
 
 impl Runner {
@@ -36,20 +38,45 @@ impl Runner {
                 self.session = Some(session);
                 answer
             }
-            "refresh" => {
-                let (first, second) = thread::scope(|scope| {
-                    let other = scope.spawn(|| session().refresh());
-                    (session().refresh(), other.join().expect("refresh panicked"))
-                });
-                let token = first?;
-                json!({"shared": second.as_ref() == Ok(&token), "access_token": token})
-            }
-            _ => {
+            "refresh" => twice(|| session().refresh())?,
+            "sign_out" => {
                 session().sign_out()?;
                 json!({})
             }
+            "service" => {
+                let client = Client::new(text("issuer"), text("audience"))?;
+                self.tokens = Some(client.service_tokens(text("client_secret"), text("scope"))?);
+                json!({})
+            }
+            "get" => {
+                let tokens = self.tokens.as_ref().expect("not configured");
+                twice(|| tokens.get())?
+            }
+            "inspector" => {
+                let client = Client::new(text("issuer"), text("audience"))?;
+                self.inspector = Some(client.inspector(text("client_secret"))?);
+                json!({})
+            }
+            command => {
+                let inspector = self.inspector.as_ref().expect("not configured");
+                let found = match command {
+                    "inspect" => inspector.inspect(text("token"))?,
+                    _ => inspector.authorize(text("header"), text("scope"))?,
+                };
+                json!({"active": found.active, "client_id": found.client_id, "scopes": found.scopes})
+            }
         })
     }
+}
+
+/// Two callers at once must share one request.
+fn twice(call: impl Fn() -> Result<String, Error> + Sync) -> Result<Value, Error> {
+    let (first, second) = thread::scope(|scope| {
+        let other = scope.spawn(&call);
+        (call(), other.join().expect("call panicked"))
+    });
+    let token = first?;
+    Ok(json!({"shared": second.as_ref() == Ok(&token), "access_token": token}))
 }
 
 fn main() {

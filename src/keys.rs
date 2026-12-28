@@ -27,6 +27,7 @@ pub(crate) struct Endpoints {
     pub token: Option<String>,
     pub revocation: Option<String>,
     pub end_session: Option<String>,
+    pub introspection: Option<String>,
 }
 
 #[derive(Default)]
@@ -99,6 +100,10 @@ impl KeyCache {
         state.keys.get(kid).cloned().ok_or(Error::Denied)
     }
 
+    pub fn now(&self) -> Instant {
+        (self.clock)()
+    }
+
     pub fn endpoints(&self, http: &dyn Transport) -> Result<Endpoints, Error> {
         if let Some(known) = self.endpoints.get() {
             return Ok(known.clone());
@@ -136,6 +141,7 @@ impl KeyCache {
             token: below("token_endpoint"),
             revocation: below("revocation_endpoint"),
             end_session: below("end_session_endpoint"),
+            introspection: below("introspection_endpoint"),
         };
         Ok(self.endpoints.get_or_init(|| found).clone())
     }

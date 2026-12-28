@@ -16,6 +16,8 @@ mod flow;
 mod http;
 mod keys;
 mod login;
+mod machine;
+mod sender;
 
 pub use admin::{Admin, AdminBuilder, AdminError, Entry, Page, Record, Records};
 pub use contract::{SPEC_DIGEST, SPEC_VERSION};
@@ -23,6 +25,7 @@ pub use flow::{
     MemoryStore, Pending, SavedSession, Session, SignIn, SignInBuilder, Start, TransactionStore,
 };
 pub use login::{Client, ClientBuilder, Error, Identity, Login};
+pub use machine::{Inspection, Inspector, ServiceTokens};
 
 #[cfg(test)]
 mod tests;

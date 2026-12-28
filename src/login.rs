@@ -2,6 +2,7 @@ use crate::{
     flow::SignInBuilder,
     http::{acceptable, Failure, Network, Reply, Request, Transport, TIMEOUT},
     keys::{import, is_segment, Endpoints, KeyCache, Keys},
+    machine::{Inspector, ServiceTokens},
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use jsonwebtoken::{decode, Algorithm, Validation};
@@ -136,6 +137,7 @@ impl ClientBuilder {
             token: Some(format!("{}/token", self.issuer)),
             revocation: Some(format!("{}/revoke", self.issuer)),
             end_session: None,
+            introspection: None,
         });
         Ok(Client(Arc::new(Shared {
             keys: KeyCache::new(self.issuer.clone(), endpoints, clock),
@@ -216,6 +218,20 @@ impl Client {
     /// Handle whole sign-ins. The redirect URI must equal the registered one.
     pub fn sign_in(&self, redirect_uri: &str) -> SignInBuilder {
         SignInBuilder::new(self.clone(), redirect_uri)
+    }
+
+    /// Get access tokens for this machine client. The audience is its client ID.
+    pub fn service_tokens(&self, client_secret: &str, scope: &str) -> Result<ServiceTokens, Error> {
+        ServiceTokens::new(self.clone(), client_secret, scope)
+    }
+
+    /// Check access tokens of requests to this API. The audience is its client ID.
+    pub fn inspector(&self, client_secret: &str) -> Result<Inspector, Error> {
+        Inspector::new(self.clone(), client_secret)
+    }
+
+    pub(crate) fn now(&self) -> Instant {
+        self.0.keys.now()
     }
 
     pub(crate) fn issuer(&self) -> &str {

@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+mod flow;
+
 const EAST: &str = "http://127.0.0.1:8081/east";
 const VERSION: &str = "00000000-0000-4000-8000-000000000001";
 
@@ -108,11 +110,11 @@ fn access() -> String {
 fn issuer(keys: Value) -> impl FnMut(&Request) -> Result<Reply, Failure> + Send {
     move |request| match request.url.strip_prefix(EAST) {
         Some("/keys") => {
-            assert!(request.bearer.is_none());
+            assert!(request.authorization.is_none());
             ok(&keys)
         }
         Some("/userinfo") => {
-            assert_eq!(request.bearer.as_deref(), Some(access().as_str()));
+            assert_eq!(request.authorization, Some(format!("Bearer {}", access())));
             ok(json!({"sub": "east-alice"}))
         }
         _ => panic!("unexpected route"),
@@ -721,7 +723,7 @@ fn transport_refuses_redirects_oversized_bodies_and_timeouts() {
         });
         let result = crate::http::Network::new(Duration::from_millis(200)).send(Request {
             url,
-            bearer: Some(access()),
+            authorization: Some(format!("Bearer {}", access())),
             form: None,
             limit: 10,
         });

@@ -3,7 +3,7 @@
 //! Each call runs the blocking client on Tokio's blocking pool, so both clients share
 //! one implementation of all checks. Dropping a future does not stop work that has
 //! started: a key lookup still serves others, and an admin write may have been applied.
-use crate::{AdminError, Entry, Error, Identity, Page, Record};
+use crate::{AdminError, Entry, Error, Identity, Page, Record, SavedSession, Start};
 use std::{collections::VecDeque, fmt};
 use tokio::task::spawn_blocking;
 
@@ -45,6 +45,87 @@ impl Login {
         spawn_blocking(move || self.0.complete(&id, &access))
             .await
             .unwrap_or(Err(Error::Unavailable))
+    }
+}
+
+/// Handles whole sign-ins of one application.
+///
+/// Create it from a configured [`crate::SignIn`].
+#[derive(Clone, Debug)]
+pub struct SignIn(crate::SignIn);
+
+impl From<crate::SignIn> for SignIn {
+    fn from(app: crate::SignIn) -> Self {
+        Self(app)
+    }
+}
+
+impl SignIn {
+    /// See [`crate::SignIn::start`].
+    pub async fn start(&self) -> Result<Start, Error> {
+        let app = self.0.clone();
+        spawn_blocking(move || app.start())
+            .await
+            .unwrap_or(Err(Error::Unavailable))
+    }
+
+    /// See [`crate::SignIn::finish`].
+    pub async fn finish(&self, handle: &str, query: &str) -> Result<Session, Error> {
+        let (app, handle, query) = (self.0.clone(), handle.to_owned(), query.to_owned());
+        spawn_blocking(move || app.finish(&handle, &query))
+            .await
+            .unwrap_or(Err(Error::Unavailable))
+            .map(Session)
+    }
+
+    /// See [`crate::SignIn::resume`].
+    pub fn resume(&self, saved: SavedSession) -> Result<Session, Error> {
+        self.0.resume(saved).map(Session)
+    }
+}
+
+/// A signed-in person. Clones share the tokens.
+#[derive(Clone, Debug)]
+pub struct Session(crate::Session);
+
+impl Session {
+    /// The verified person.
+    pub fn identity(&self) -> &Identity {
+        self.0.identity()
+    }
+
+    /// The current access token, or nothing after the session ended.
+    pub fn access_token(&self) -> Option<String> {
+        self.0.access_token()
+    }
+
+    /// See [`crate::Session::refresh`].
+    pub async fn refresh(&self) -> Result<String, Error> {
+        let session = self.0.clone();
+        spawn_blocking(move || session.refresh())
+            .await
+            .unwrap_or(Err(Error::Unavailable))
+    }
+
+    /// See [`crate::Session::sign_out`].
+    pub async fn sign_out(&self) -> Result<(), Error> {
+        let session = self.0.clone();
+        spawn_blocking(move || session.sign_out())
+            .await
+            .unwrap_or(Err(Error::Unavailable))
+    }
+
+    /// See [`crate::Session::sign_out_url`].
+    pub async fn sign_out_url(&self, return_to: Option<&str>) -> Result<String, Error> {
+        let (session, address) = (self.0.clone(), return_to.map(str::to_owned));
+        spawn_blocking(move || session.sign_out_url(address.as_deref()))
+            .await
+            .unwrap_or(Err(Error::Unavailable))
+    }
+
+    /// See [`crate::Session::save`].
+    pub fn save(&self) -> Result<SavedSession, Error> {
+        self.0.save()
     }
 }
 

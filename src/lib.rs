@@ -12,12 +12,16 @@ mod admin;
 #[cfg(feature = "async")]
 pub mod asynchronous;
 mod contract;
+mod flow;
 mod http;
 mod keys;
 mod login;
 
 pub use admin::{Admin, AdminBuilder, AdminError, Entry, Page, Record, Records};
 pub use contract::{SPEC_DIGEST, SPEC_VERSION};
+pub use flow::{
+    MemoryStore, Pending, SavedSession, Session, SignIn, SignInBuilder, Start, TransactionStore,
+};
 pub use login::{Client, ClientBuilder, Error, Identity, Login};
 
 #[cfg(test)]

@@ -22,6 +22,12 @@ pub(crate) type Keys = HashMap<String, DecodingKey>;
 pub(crate) struct Endpoints {
     pub keys: String,
     pub user_info: String,
+    /// The endpoints for whole sign-ins are absent when the issuer names none below itself.
+    pub authorization: Option<String>,
+    pub token: Option<String>,
+    pub revocation: Option<String>,
+    pub end_session: Option<String>,
+    pub introspection: Option<String>,
 }
 
 #[derive(Default)]
@@ -43,7 +49,7 @@ pub(crate) struct KeyCache {
 fn fetch(url: &str, http: &dyn Transport) -> Result<Vec<u8>, Error> {
     let reply = http.send(Request {
         url: url.into(),
-        bearer: None,
+        authorization: None,
         form: None,
         limit: 16384,
     });
@@ -94,6 +100,10 @@ impl KeyCache {
         state.keys.get(kid).cloned().ok_or(Error::Denied)
     }
 
+    pub fn now(&self) -> Instant {
+        (self.clock)()
+    }
+
     pub fn endpoints(&self, http: &dyn Transport) -> Result<Endpoints, Error> {
         if let Some(known) = self.endpoints.get() {
             return Ok(known.clone());
@@ -127,6 +137,11 @@ impl KeyCache {
         let found = Endpoints {
             keys: below("jwks_uri").ok_or(Error::Unavailable)?,
             user_info: below("userinfo_endpoint").ok_or(Error::Unavailable)?,
+            authorization: below("authorization_endpoint"),
+            token: below("token_endpoint"),
+            revocation: below("revocation_endpoint"),
+            end_session: below("end_session_endpoint"),
+            introspection: below("introspection_endpoint"),
         };
         Ok(self.endpoints.get_or_init(|| found).clone())
     }

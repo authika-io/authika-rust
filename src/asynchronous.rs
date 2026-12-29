@@ -3,7 +3,7 @@
 //! Each call runs the blocking client on Tokio's blocking pool, so both clients share
 //! one implementation of all checks. Dropping a future does not stop work that has
 //! started: a key lookup still serves others, and an admin write may have been applied.
-use crate::{AdminError, Entry, Error, Identity, Page, Record};
+use crate::{AdminError, Entry, Error, Identity, Inspection, Page, Record, SavedSession, Start};
 use std::{collections::VecDeque, fmt};
 use tokio::task::spawn_blocking;
 
@@ -43,6 +43,139 @@ impl Login {
     pub async fn complete(self, id_token: &str, access_token: &str) -> Result<Identity, Error> {
         let (id, access) = (id_token.to_owned(), access_token.to_owned());
         spawn_blocking(move || self.0.complete(&id, &access))
+            .await
+            .unwrap_or(Err(Error::Unavailable))
+    }
+}
+
+/// Handles whole sign-ins of one application.
+///
+/// Create it from a configured [`crate::SignIn`].
+#[derive(Clone, Debug)]
+pub struct SignIn(crate::SignIn);
+
+impl From<crate::SignIn> for SignIn {
+    fn from(app: crate::SignIn) -> Self {
+        Self(app)
+    }
+}
+
+impl SignIn {
+    /// See [`crate::SignIn::start`].
+    pub async fn start(&self) -> Result<Start, Error> {
+        let app = self.0.clone();
+        spawn_blocking(move || app.start())
+            .await
+            .unwrap_or(Err(Error::Unavailable))
+    }
+
+    /// See [`crate::SignIn::finish`].
+    pub async fn finish(&self, handle: &str, query: &str) -> Result<Session, Error> {
+        let (app, handle, query) = (self.0.clone(), handle.to_owned(), query.to_owned());
+        spawn_blocking(move || app.finish(&handle, &query))
+            .await
+            .unwrap_or(Err(Error::Unavailable))
+            .map(Session)
+    }
+
+    /// See [`crate::SignIn::resume`].
+    pub fn resume(&self, saved: SavedSession) -> Result<Session, Error> {
+        self.0.resume(saved).map(Session)
+    }
+}
+
+/// A signed-in person. Clones share the tokens.
+#[derive(Clone, Debug)]
+pub struct Session(crate::Session);
+
+impl Session {
+    /// The verified person.
+    pub fn identity(&self) -> &Identity {
+        self.0.identity()
+    }
+
+    /// The current access token, or nothing after the session ended.
+    pub fn access_token(&self) -> Option<String> {
+        self.0.access_token()
+    }
+
+    /// See [`crate::Session::refresh`].
+    pub async fn refresh(&self) -> Result<String, Error> {
+        let session = self.0.clone();
+        spawn_blocking(move || session.refresh())
+            .await
+            .unwrap_or(Err(Error::Unavailable))
+    }
+
+    /// See [`crate::Session::sign_out`].
+    pub async fn sign_out(&self) -> Result<(), Error> {
+        let session = self.0.clone();
+        spawn_blocking(move || session.sign_out())
+            .await
+            .unwrap_or(Err(Error::Unavailable))
+    }
+
+    /// See [`crate::Session::sign_out_url`].
+    pub async fn sign_out_url(&self, return_to: Option<&str>) -> Result<String, Error> {
+        let (session, address) = (self.0.clone(), return_to.map(str::to_owned));
+        spawn_blocking(move || session.sign_out_url(address.as_deref()))
+            .await
+            .unwrap_or(Err(Error::Unavailable))
+    }
+
+    /// See [`crate::Session::save`].
+    pub fn save(&self) -> Result<SavedSession, Error> {
+        self.0.save()
+    }
+}
+
+/// Access tokens of a machine client. Clones share the token.
+///
+/// Create it from a configured [`crate::ServiceTokens`].
+#[derive(Clone, Debug)]
+pub struct ServiceTokens(crate::ServiceTokens);
+
+impl From<crate::ServiceTokens> for ServiceTokens {
+    fn from(tokens: crate::ServiceTokens) -> Self {
+        Self(tokens)
+    }
+}
+
+impl ServiceTokens {
+    /// See [`crate::ServiceTokens::get`].
+    pub async fn get(&self) -> Result<String, Error> {
+        let tokens = self.0.clone();
+        spawn_blocking(move || tokens.get())
+            .await
+            .unwrap_or(Err(Error::Unavailable))
+    }
+}
+
+/// Checks tokens of requests to an API.
+///
+/// Create it from a configured [`crate::Inspector`].
+#[derive(Clone, Debug)]
+pub struct Inspector(crate::Inspector);
+
+impl From<crate::Inspector> for Inspector {
+    fn from(inspector: crate::Inspector) -> Self {
+        Self(inspector)
+    }
+}
+
+impl Inspector {
+    /// See [`crate::Inspector::inspect`].
+    pub async fn inspect(&self, token: &str) -> Result<Inspection, Error> {
+        let (inspector, token) = (self.0.clone(), token.to_owned());
+        spawn_blocking(move || inspector.inspect(&token))
+            .await
+            .unwrap_or(Err(Error::Unavailable))
+    }
+
+    /// See [`crate::Inspector::authorize`].
+    pub async fn authorize(&self, header: &str, scope: &str) -> Result<Inspection, Error> {
+        let (inspector, header, scope) = (self.0.clone(), header.to_owned(), scope.to_owned());
+        spawn_blocking(move || inspector.authorize(&header, &scope))
             .await
             .unwrap_or(Err(Error::Unavailable))
     }

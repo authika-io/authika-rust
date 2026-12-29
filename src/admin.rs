@@ -381,7 +381,7 @@ impl Records {
         loop {
             let reply = shared.http.send(Request {
                 url: ENDPOINT.into(),
-                bearer: None,
+                authorization: None,
                 form: Some(form.clone()),
                 limit: 65536,
             });

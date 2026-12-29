@@ -12,7 +12,8 @@ pub(crate) fn acceptable(timeout: Duration) -> bool {
 #[derive(Clone)]
 pub(crate) struct Request {
     pub url: String,
-    pub bearer: Option<String>,
+    /// The whole header value.
+    pub authorization: Option<String>,
     /// Sent as a form POST when present.
     pub form: Option<Vec<(&'static str, String)>>,
     pub limit: u64,
@@ -51,13 +52,18 @@ impl Network {
 
 impl Transport for Network {
     fn send(&self, request: Request) -> Result<Reply, Failure> {
-        let bearer = request.bearer.map(|b| format!("Bearer {b}"));
         let sent = match request.form {
-            Some(form) => self.0.post(&request.url).send_form(form),
+            Some(form) => {
+                let mut post = self.0.post(&request.url);
+                if let Some(value) = request.authorization {
+                    post = post.header("Authorization", value);
+                }
+                post.send_form(form)
+            }
             None => {
                 let mut get = self.0.get(&request.url);
-                if let Some(bearer) = bearer {
-                    get = get.header("Authorization", bearer);
+                if let Some(value) = request.authorization {
+                    get = get.header("Authorization", value);
                 }
                 get.call()
             }
